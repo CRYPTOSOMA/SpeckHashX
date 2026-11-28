@@ -1,0 +1,38 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directories:
+      - "/npm"
+    schedule:
+      interval: cron
+      cronjob: "17 9 1,15 * *"
+    cooldown:
+      default-days: 14
+    groups:
+      npm-patch:
+        update-types:
+          - patch
+  - package-ecosystem: bun
+    directories:
+      - "/site"
+    schedule:
+      interval: cron
+      cronjob: "17 9 1,15 * *"
+    cooldown:
+      default-days: 14
+    groups:
+      bun-patch:
+        update-types:
+          - patch
+  - package-ecosystem: cargo
+    directories:
+      - "/"
+    schedule:
+      interval: cron
+      cronjob: "17 9 1,15 * *"
+    cooldown:
+      default-days: 14
+    groups:
+      cargo-patch:
+        update-types:
+          - patch
