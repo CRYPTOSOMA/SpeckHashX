@@ -11,6 +11,10 @@ test('known answers', () => {
   expect(shx('abc', 16).hex()).toBe('DBFECC39D9DE1F993D00A90030E89294')
   expect(shx('The quick brown fox jumps over the lazy dog').hex()).toBe('EDB6137D9032D6A8E607754A0A29E18702B578D512D119A9F249F5BB4F6AC353')
   expect(shx('abc', 1).hex()).toBe('B3')
+  expect(shx('abc', 17).hex()).toBe('80FBA452A1A5ACA9BCBB206541E02E4461')
+  expect(shx('abc', 33).hex()).toBe('E6D1900BCA0F69A5C8BFE6180B929A6FCC3093942C66EF3AF8BBC48B063008E46B')
+  expect(shx('abc', 48).hex()).toBe('CEA7D0263ABDC68521723B86EBA5B0E9D27403C092273D372E21521AD610335C045A0029B52A439767003DC567354D34')
+  expect(shx('abc', 65).hex()).toBe('17D16E52FA4D3C58C3CEBFABA626F3C8BF20C8D21E59D9D43E8F815BADD43EC7D164C977452FDE6BD8A3D108F9AA24B1D68AE643A1C3F6C20B4DAE5710B0879059')
   expect(shx(new Uint8Array(17)).hex()).toBe('8424162EE390487CDB4E6E468A923363EA63BB89EA37B254B73BF227EAE7FB4F')
   expect(shx(p.subarray(0, 33), 64).hex()).toBe('E3A90C0DCE6D78767691510C890A40CF2E2CE8933729BAF072F1ED3E7BFCD52345B9A8D1B2B0C7089405E5921FF9B8102150844D8A84CAC92857EFF650982D44')
   expect(shx(p).hex()).toBe('8A0D7524C6EE6EF86B6CFD7DE2727EDE7B74DC8C32430626C892B20380AD5427')
@@ -45,6 +49,19 @@ test('every base matches BigInt and Buffer', () => {
       let o = ''
       for (let v = BigInt('0x0' + b.toString('hex')), k = 256n ** BigInt(n) - 1n; k; v /= r, k /= r) o = D[v % r] + o
       expect(h.base(Number(r))).toBe(o)
+    }
+  }
+})
+
+// The width of every base and length against BigInt: the smallest d with r^d >= 256^n. Zero bytes keep it quick.
+test('every width up to 1024 bytes', () => {
+  const p = Array(63).fill(1n), d = Array(63).fill(0)
+  for (let n = 0; n <= 1024; n++) {
+    const h = shx('', n).fill(0)
+    for (let r = 3; r < 63; r++) {
+      if (!(r & r - 1)) continue
+      for (; p[r] < 1n << BigInt(8 * n); d[r]++) p[r] *= BigInt(r)
+      if (h.base(r).length != d[r]) throw Error(`${n} bytes in base ${r}`)
     }
   }
 })
@@ -94,4 +111,27 @@ test('input types', () => {
     expect(shx(d).hex()).toBe(shx('abc').hex())
   expect(shx(new Uint16Array(b.buffer.slice(1, 3))).hex()).toBe(shx('ab').hex())
   for (const d of [12345, {}, true, null, undefined, [97, 98, 99]]) expect(() => shx(d)).toThrow(TypeError)
+})
+
+// One call takes an input and an output of up to 64 KiB; past that, and for long strings, a hasher is fed in pieces.
+test('both sides of what one call takes', () => {
+  const big = new Uint8Array(70_000).map((_, i) => i * 31), te = new TextEncoder
+  const piecewise = (d, n) => {
+    const s = new Hasher(n)
+    for (let i = 0; i < d.length; i += 999) s.update(d.subarray(i, i + 999))
+    return s.digest()
+  }
+  for (const l of [65535, 65536, 65537]) for (const n of [64, 65, 65536, 65537]) expect(shx(big.subarray(0, l), n)).toEqual(piecewise(big.subarray(0, l), n))
+  for (const t of ['x'.repeat(21845), 'x'.repeat(21846), '日'.repeat(21845), '日'.repeat(21846), 'a\ud800b'.repeat(9000)])
+    expect(shx(t)).toEqual(piecewise(te.encode(t), 32))
+  expect(shx('abc', 8000).base(2).length).toBe(64000)
+})
+
+test('results outlive a grown wasm memory', () => {
+  const h = shx('abc'), s = new Hasher().update('ab')
+  expect(shx('abc', 3_000_000).length).toBe(3_000_000)
+  expect(h.hex()).toBe('F9D38F0C372695B67D5C06C25421BEAEDE279D9A6DA9422CFECFA18E638E96F3')
+  expect(shx('abc')).toEqual(h)
+  expect(s.update('c').digest()).toEqual(h)
+  expect(h.base(62)).toBe('xEySOeSw03P6yQX1jTkBhtsGxk21oAxPxH4xCtxpHGN')
 })

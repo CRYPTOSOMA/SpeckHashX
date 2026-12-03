@@ -65,6 +65,7 @@ Output is 32 bytes unless noted.
 - [Output length and security](https://github.com/multipleof4/SpeckHashX/blob/main/docs/output-length.md)
 - [Cryptanalysis](https://github.com/multipleof4/SpeckHashX/blob/main/docs/cryptanalysis/README.md)
 - [Build](https://github.com/multipleof4/SpeckHashX/blob/main/docs/build.md)
+- [Changelog](https://github.com/multipleof4/SpeckHashX/blob/main/docs/CHANGELOG.md)
 
 ## License
 

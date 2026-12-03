@@ -12,15 +12,30 @@ const C: u128 = 1 << 126;
 fn enc<const N: usize>(a: u128, b: u128, v: [u128; N]) -> [u128; N] {
     let (mut k, mut l) = (a as u64, [(a >> 64) as u64, b as u64, (b >> 64) as u64]);
     let mut s = v.map(|v| ((v >> 64) as u64, v as u64));
-    for i in 0..34u64 {
+    // Round `i`: the key word it makes takes the place of the one it used.
+    let mut r = |n: &mut u64, i| {
         for (x, y) in &mut s {
             *x = x.rotate_right(8).wrapping_add(*y) ^ k;
             *y = y.rotate_left(3) ^ *x;
         }
-        let n = k.wrapping_add(l[0].rotate_right(8)) ^ i;
-        (k, l) = (k.rotate_left(3) ^ n, [l[1], l[2], n]);
+        *n = k.wrapping_add(n.rotate_right(8)) ^ i;
+        k = k.rotate_left(3) ^ *n;
+    };
+    for i in (0..33).step_by(3) {
+        r(&mut l[0], i);
+        r(&mut l[1], i + 1);
+        r(&mut l[2], i + 2);
     }
+    r(&mut l[0], 33);
     s.map(|(x, y)| (x as u128) << 64 | y as u128)
+}
+
+/// Writes output blocks `j` to `j + N - 1` of the final state `h`, `g` over `o`, as far as it goes.
+fn out<const N: usize>(h: u128, g: u128, j: usize, o: &mut [u8]) {
+    let v = enc(h, g, core::array::from_fn::<_, N, _>(|i| (j + i) as u128));
+    for (c, v) in o.chunks_mut(16).zip(v) {
+        c.copy_from_slice(&v.to_le_bytes()[..c.len()]);
+    }
 }
 
 /// Streaming hasher. `finalize` does not consume it, so more data can follow.
@@ -56,42 +71,50 @@ impl Hasher {
 
     /// Feeds more message bytes.
     pub fn update(&mut self, mut d: &[u8]) -> &mut Self {
-        while !d.is_empty() {
-            let i = self.t as usize % 16;
-            // Whole chunks skip the buffer.
-            while i == 0 && d.len() >= 16 {
-                self.step(u128::from_le_bytes(d[..16].try_into().unwrap()), self.t);
-                (self.t, d) = (self.t + 16, &d[16..]);
-            }
+        let i = self.t as usize % 16;
+        if i > 0 {
+            // Top up the chunk already begun.
             let k = d.len().min(16 - i);
             self.b[i..i + k].copy_from_slice(&d[..k]);
             (self.t, d) = (self.t + k as u128, &d[k..]);
-            if i + k == 16 {
-                self.step(u128::from_le_bytes(self.b), self.t - 16);
-                self.b = [0; 16];
+            if i + k < 16 {
+                return self;
             }
+            self.step(u128::from_le_bytes(self.b), self.t - 16);
         }
+        // Whole chunks skip the buffer, and what is left over starts the next one.
+        let mut c = d.chunks_exact(16);
+        for c in &mut c {
+            self.step(u128::from_le_bytes(c.try_into().unwrap()), self.t);
+            self.t += 16;
+        }
+        let d = c.remainder();
+        self.b = [0; 16];
+        self.b[..d.len()].copy_from_slice(d);
+        self.t += d.len() as u128;
         self
     }
 
     /// Returns the hash of everything fed so far.
     pub fn finalize(&self) -> Vec<u8> {
+        let mut o = vec![0; self.n];
+        self.fill(&mut o);
+        o
+    }
+
+    /// Writes the hash of everything fed so far over `o`, which is `n` bytes long.
+    fn fill(&self, o: &mut [u8]) {
         // The last chunk is the 0 to 15 bytes left over; its final byte says how many.
         let (mut s, i) = (self.clone(), self.t % 16);
         s.b[15] = i as u8;
         s.step(u128::from_le_bytes(s.b), (s.t - i) | LAST);
-        let mut o = vec![0; s.n];
-        for (j, c) in o.chunks_mut(64).enumerate() {
-            let v = enc(
-                s.h,
-                s.g,
-                core::array::from_fn::<_, 4, _>(|i| (4 * j + i) as u128),
-            );
-            for (c, v) in c.chunks_mut(16).zip(v) {
-                c.copy_from_slice(&v.to_le_bytes()[..c.len()]);
-            }
+        // One cipher pass gives up to four blocks; a short output asks for no more than it uses.
+        match o.len() {
+            0 => (),
+            1..=16 => out::<1>(s.h, s.g, 0, o),
+            17..=32 => out::<2>(s.h, s.g, 0, o),
+            _ => (o.chunks_mut(64).enumerate()).for_each(|(j, c)| out::<4>(s.h, s.g, 4 * j, c)),
         }
-        o
     }
 }
 
@@ -106,17 +129,33 @@ const B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456
 /// The digits of bases 2 to 62: `A` is 10 and `a` is 36.
 const DIGITS: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
-/// Digits of the big-endian number `b` in base `r`, lowest first, without leading zeros.
-fn digits(b: &[u8], r: u64) -> Vec<u8> {
+/// How many digits the largest value of `n` bytes has in base `r`, which is not a power of two.
+fn width(n: usize, r: u32) -> usize {
+    // 256^n is never a power of `r`, and up to `MAX` bytes this quotient stays 10^-5 clear of a whole number.
+    (8.0 * n as f64 / (r as f64).log2()).ceil() as usize
+}
+
+/// Writes the big-endian number `b` in base `r` at the end of `o`, which holds every digit it has.
+fn digits(b: &[u8], r: u64, o: &mut [u8]) {
     // Each pass divides by `p`, the largest power of `r` that fits in 32 bits, and gives `k` digits.
     let k = (1..).take_while(|&k| r.pow(k) <= 1 << 32).count();
-    let (p, mut i, mut o) = (r.pow(k as u32), 0, vec![]);
+    let (p, mut i, mut j) = (r.pow(k as u32), 0, o.len());
+    // `c / d` and `c % d` by one multiplication with `u64::MAX / d`, which gives the quotient or one less.
+    let div = |c: u64, d: u64, m: u64| {
+        let q = ((c as u128 * m as u128) >> 64) as u64;
+        if c - q * d < d {
+            (q, c - q * d)
+        } else {
+            (q + 1, c - q * d - d)
+        }
+    };
+    let (mp, mr) = (u64::MAX / p, u64::MAX / r);
     let mut n: Vec<u64> = b
         .rchunks(4)
         .rev()
         .map(|c| c.iter().fold(0, |a, &v| a << 8 | v as u64))
         .collect();
-    loop {
+    while j > 0 {
         // Skip the words already divided down to zero.
         while n.get(i) == Some(&0) {
             i += 1;
@@ -127,17 +166,15 @@ fn digits(b: &[u8], r: u64) -> Vec<u8> {
         let mut c = 0;
         for v in &mut n[i..] {
             c = c << 32 | *v;
-            (*v, c) = (c / p, c % p);
+            (*v, c) = div(c, p, mp);
         }
-        for _ in 0..k {
-            o.push((c % r) as u8);
-            c /= r;
+        let e = j;
+        j = j.saturating_sub(k);
+        for x in o[j..e].iter_mut().rev() {
+            let (q, d) = div(c, r, mr);
+            (*x, c) = (DIGITS[d as usize], q);
         }
     }
-    while o.last() == Some(&0) {
-        o.pop();
-    }
-    o
 }
 
 /// `b` as text in base `r`.
@@ -149,39 +186,51 @@ fn digits(b: &[u8], r: u64) -> Vec<u8> {
 ///
 /// If `r` is not 2 to 62 or 64, or if `b` is over 1,024 bytes in a base other than 2, 4, 8, 16, 32 and 64.
 pub fn base(b: &[u8], r: u32) -> String {
+    let (n, mut o) = (b.len(), vec![]);
     if r == 64 {
-        return b
-            .chunks(3)
-            .flat_map(|c| {
-                let v = c.iter().fold(0, |a, &x| a << 8 | x as u32) << (24 - 8 * c.len());
-                (0..=c.len()).map(move |i| B64[(v >> (18 - 6 * i) & 63) as usize] as char)
-            })
-            .collect();
+        o.reserve(n.div_ceil(3) * 4);
+        for c in b.chunks(3) {
+            let v = c.iter().fold(0, |a, &x| a << 8 | x as u32) << (24 - 8 * c.len());
+            o.extend((0..=c.len()).map(|i| B64[(v >> (18 - 6 * i) & 63) as usize]));
+        }
+        // Every byte of `o` comes from an ASCII table, here and below, so this never falls back.
+        return String::from_utf8(o).unwrap_or_default();
     }
     assert!((2..=62).contains(&r), "base must be 2 to 62, or 64");
-    let mut o = vec![];
     if r.is_power_of_two() {
-        // A digit is a whole number of bits: take them from the low end.
-        let (k, mut a, mut c) = (r.trailing_zeros(), 0, 0);
-        for &v in b.iter().rev() {
-            (a, c) = (a | (v as u32) << c, c + 8);
-            while c >= k {
-                o.push((a % r) as u8);
-                (a, c) = (a / r, c - k);
+        // `k` bits to a digit: 8n / k digits, rounded up, worked out so that it cannot wrap round.
+        let (k, m) = (r.trailing_zeros(), r.trailing_zeros() as usize);
+        o.resize(
+            (n / m)
+                .saturating_mul(8)
+                .saturating_add((n % m * 8).div_ceil(m)),
+            0,
+        );
+        if r == 16 {
+            for (c, &v) in o.chunks_exact_mut(2).zip(b) {
+                (c[0], c[1]) = (DIGITS[(v >> 4) as usize], DIGITS[(v & 15) as usize]);
+            }
+        } else {
+            // A digit is a whole number of bits: take them from the low end.
+            let (mut a, mut c, mut i) = (0, 0, o.len());
+            for &v in b.iter().rev() {
+                (a, c) = (a | (v as u32) << c, c + 8);
+                while c >= k {
+                    i -= 1;
+                    o[i] = DIGITS[(a & (r - 1)) as usize];
+                    (a, c) = (a >> k, c - k);
+                }
+            }
+            if c > 0 {
+                o[0] = DIGITS[a as usize];
             }
         }
-        if c > 0 {
-            o.push(a as u8);
-        }
     } else {
-        assert!(b.len() <= MAX, "this base takes at most {MAX} bytes");
-        o = digits(b, r as u64);
-        o.resize(digits(&vec![255; b.len()], r as u64).len(), 0);
+        assert!(n <= MAX, "this base takes at most {MAX} bytes");
+        o.resize(width(n, r), b'0');
+        digits(b, r as u64, &mut o);
     }
-    o.iter()
-        .rev()
-        .map(|&c| DIGITS[c as usize] as char)
-        .collect()
+    String::from_utf8(o).unwrap_or_default()
 }
 
 #[cfg(feature = "wasm")]
@@ -199,6 +248,14 @@ mod wasm {
         drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(p, n)) })
     }
 
+    /// Hashes the `l` bytes at `p` to `n` bytes, written back over them.
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn shx_hash(p: *mut u8, l: usize, n: usize) {
+        let mut h = Hasher::new(n);
+        h.update(unsafe { slice::from_raw_parts(p, l) });
+        h.fill(unsafe { slice::from_raw_parts_mut(p, n) });
+    }
+
     #[unsafe(no_mangle)]
     extern "C" fn shx_new(n: usize) -> *mut Hasher {
         Box::into_raw(Box::new(Hasher::new(n)))
@@ -209,10 +266,11 @@ mod wasm {
         unsafe { (*h).update(slice::from_raw_parts(p, n)) };
     }
 
-    /// Returns `n` output bytes; release them with `shx_free`.
+    /// Writes the output bytes at `o`.
     #[unsafe(no_mangle)]
-    unsafe extern "C" fn shx_finalize(h: *const Hasher) -> *mut u8 {
-        Box::into_raw(unsafe { &*h }.finalize().into_boxed_slice()) as _
+    unsafe extern "C" fn shx_finalize(h: *const Hasher, o: *mut u8) {
+        let h = unsafe { &*h };
+        h.fill(unsafe { slice::from_raw_parts_mut(o, h.n) });
     }
 
     #[unsafe(no_mangle)]
@@ -220,12 +278,13 @@ mod wasm {
         drop(unsafe { Box::from_raw(h) })
     }
 
-    /// Returns the text of `base` after its 4-byte length; release all of it with `shx_free`.
+    /// Writes the text of `base` at `o`, which has room for `c` bytes, and returns its length.
     #[unsafe(no_mangle)]
-    unsafe extern "C" fn shx_base(p: *const u8, n: usize, r: u32) -> *mut u8 {
+    unsafe extern "C" fn shx_base(p: *const u8, n: usize, r: u32, o: *mut u8, c: usize) -> usize {
         let s = base(unsafe { slice::from_raw_parts(p, n) }, r);
-        let v = [&(s.len() as u32).to_le_bytes()[..], s.as_bytes()].concat();
-        Box::into_raw(v.into_boxed_slice()) as _
+        assert!(s.len() <= c);
+        unsafe { o.copy_from_nonoverlapping(s.as_ptr(), s.len()) };
+        s.len()
     }
 }
 
@@ -267,6 +326,23 @@ mod tests {
                 "EDB6137D9032D6A8E607754A0A29E18702B578D512D119A9F249F5BB4F6AC353",
             ),
             (b"abc", 1, "B3"),
+            (b"abc", 17, "80FBA452A1A5ACA9BCBB206541E02E4461"),
+            (
+                b"abc",
+                33,
+                "E6D1900BCA0F69A5C8BFE6180B929A6FCC3093942C66EF3AF8BBC48B063008E46B",
+            ),
+            (
+                b"abc",
+                48,
+                "CEA7D0263ABDC68521723B86EBA5B0E9D27403C092273D372E21521AD610335C045A0029B52A439767003DC567354D34",
+            ),
+            (
+                b"abc",
+                65,
+                "17D16E52FA4D3C58C3CEBFABA626F3C8BF20C8D21E59D9D43E8F815BADD43EC7\
+                 D164C977452FDE6BD8A3D108F9AA24B1D68AE643A1C3F6C20B4DAE5710B0879059",
+            ),
             (
                 b"abc",
                 100,
@@ -411,6 +487,27 @@ mod tests {
             }
             let o: String = o.iter().rev().collect();
             assert_eq!(base(&b, r), o, "{b:?} in base {r}");
+        }
+    }
+
+    /// The width of every base and length against exact arithmetic: the smallest `d` with r^d >= 256^n.
+    #[test]
+    fn widths_are_exact() {
+        for r in (3..=62).filter(|r: &u32| !r.is_power_of_two()) {
+            // `p` is r^d in 32-bit words, lowest first.
+            let (mut p, mut d) = (vec![1u64], 0);
+            for n in 0..=MAX {
+                while 32 * p.len() + 32 - p[p.len() - 1].leading_zeros() as usize <= 8 * n {
+                    let mut c = 0;
+                    for v in &mut p {
+                        c += *v * r as u64;
+                        (*v, c) = (c & 0xffff_ffff, c >> 32);
+                    }
+                    p.extend((c > 0).then_some(c));
+                    d += 1;
+                }
+                assert_eq!(width(n, r), d, "{n} bytes in base {r}");
+            }
         }
     }
 

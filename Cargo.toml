@@ -1,9 +1,9 @@
 [package]
 name = "speckhashx"
-version = "1.3.0"
+version = "1.3.1"
 edition = "2024"
 rust-version = "1.85"
-description = "Variable-output hash built from Speck128/256 (Hirose double-block mode). Experimental, unreviewed."
+description = "Variable-output hash built from Speck128/256 (Hirose double-block mode). Experimental."
 repository = "https://github.com/multipleof4/SpeckHashX"
 homepage = "https://speckhashx.pages.dev"
 readme = "docs/README.md"

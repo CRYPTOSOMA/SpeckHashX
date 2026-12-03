@@ -8,7 +8,7 @@ SpeckHashX gives a hash as bytes. This page explains how those bytes become text
 - **One alphabet: `0-9`, then `A-Z`, then `a-z`.** `A` is 10 in every base and `a` is 36, so bases up to 36 are uppercase.
 - **Big-endian, as expected.** Every base writes the same number the hex shows.
 - **Zero-padded.** In every base, a hash of a given length always gives text of the same length.
-- **Fastest: base 64, then 32, 16, 8, 4 and 2.** Every other base is slower and takes a hash of up to 1,024 bytes.
+- **Fastest: base 16, then 64, 32, 8, 4 and 2.** Every other base takes a hash of up to 1,024 bytes.
 
 ## Asking for a base
 
@@ -98,31 +98,31 @@ not the Base32 of RFC 4648.
 
 ## Speed
 
-Time to write a 32-byte hash as text, fastest first:
+Time to write a 32-byte hash as text:
 
 | Base | Characters | Rust | JavaScript (Node) |
 |---|---|---|---|
-| 64 | 43 | 279 nanoseconds | 1,062 nanoseconds |
-| 32 | 52 | 401 | 1,416 |
-| 16 | 64 | 493 | 1,408 |
-| 8 | 86 | 646 | 1,641 |
-| 4 | 128 | 851 | 1,966 |
-| 2 | 256 | 1,442 | 3,080 |
-| 62 | 43 | 2,289 | 4,137 |
-| 36 | 50 | 2,385 | 4,495 |
-| 20 | 60 | 2,529 | 4,711 |
-| 10 | 78 | 3,059 | 5,577 |
-| 6 | 100 | 3,588 | 6,534 |
-| 3 | 162 | 5,354 | 8,906 |
+| 16 | 64 | 81 nanoseconds | 404 nanoseconds |
+| 64 | 43 | 136 | 578 |
+| 32 | 52 | 169 | 664 |
+| 8 | 86 | 240 | 753 |
+| 4 | 128 | 303 | 862 |
+| 2 | 256 | 520 | 1,159 |
+| 62 | 43 | 496 | 1,819 |
+| 36 | 50 | 524 | 1,999 |
+| 20 | 60 | 570 | 2,174 |
+| 10 | 78 | 679 | 2,309 |
+| 6 | 100 | 762 | 2,680 |
+| 3 | 162 | 1,095 | 3,576 |
 
-Measured on one machine; other processors differ, but the two groups and their rough order stay.
+Measured on one machine; other processors differ, but the two groups and the rough order inside each stay.
 
 The bases fall into two groups:
 
 - **Bases 2, 4, 8, 16, 32 and 64.** A digit is a whole number of bits, so the text is read straight off the bytes.
   The time grows in step with the length, a larger base is faster because it writes fewer characters,
-  and there is no length limit.
+  and there is no length limit. Base 16 is the fastest of all: a byte is exactly two of its digits.
 - **Every other base.** The whole number has to be divided again and again, so twice the length is four times the work.
-  These take a hash of up to 1,024 bytes, which is about 1 millisecond in Rust; base 16 writes the same hash in about 10 microseconds.
+  These take a hash of up to 1,024 bytes, which is about 0.2 milliseconds in Rust; base 16 writes the same hash in about 1 microsecond.
 
 The exact rules, with test vectors, are in the [specification](spec.md#text).
