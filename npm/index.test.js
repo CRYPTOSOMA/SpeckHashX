@@ -1,4 +1,5 @@
-import { expect, test } from 'bun:test'
+import { expect, mock, test } from 'bun:test'
+import make from './core.js'
 import * as m from './index.js'
 
 const { Hasher, shx } = m, p = Uint8Array.from({ length: 1000 }, (_, i) => i * 7 % 251)
@@ -125,6 +126,25 @@ test('both sides of what one call takes', () => {
   for (const t of ['x'.repeat(21845), 'x'.repeat(21846), '日'.repeat(21845), '日'.repeat(21846), 'a\ud800b'.repeat(9000)])
     expect(shx(t)).toEqual(piecewise(te.encode(t), 32))
   expect(shx('abc', 8000).base(2).length).toBe(64000)
+})
+
+// Cloudflare Workers load workerd.js, where their build compiles the wasm file; here it is compiled by hand.
+// Workers dated before 5 May 2025 have no FinalizationRegistry either.
+test('the Cloudflare Workers entry, with and without FinalizationRegistry', async () => {
+  const w = new WebAssembly.Module(await Bun.file(`${import.meta.dir}/speckhashx.wasm`).bytes()), F = FinalizationRegistry
+  mock.module('./speckhashx.wasm', () => ({ default: w }))
+  const a = await import('./workerd.js')
+  expect(Object.keys(a).sort()).toEqual(['Hasher', 'shx'])
+  globalThis.FinalizationRegistry = undefined
+  try {
+    for (const { Hasher, shx: s } of [a, make(new WebAssembly.Instance(w).exports)]) {
+      expect(s('abc')).toEqual(shx('abc'))
+      expect(s(p, 70_000).base(64)).toBe(shx(p, 70_000).base(64))
+      expect(new Hasher(48).update('ab').update('c').digest().base(62)).toBe(shx('abc', 48).base(62))
+    }
+  } finally {
+    globalThis.FinalizationRegistry = F
+  }
 })
 
 test('results outlive a grown wasm memory', () => {

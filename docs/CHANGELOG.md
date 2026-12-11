@@ -5,6 +5,14 @@ What changed in each release of SpeckHashX, newest first.
 Each entry starts by saying whether the hash or its text changed:
 after such a release, outputs from earlier versions no longer match.
 
+## 1.4.0
+
+11 December 2026. **The hash and its text are unchanged.** This release is the npm package only; the Rust crate stays at 1.3.1.
+
+- **The npm package works in Cloudflare Workers.** Workers refuse to compile wasm from bytes, which is how the package loads it everywhere else, so a Worker that imported it failed to start. The package now also carries the wasm as a file, and Wrangler and the Cloudflare Vite plugin pick it up with no setup.
+- **In a Worker with a compatibility date before 5 May 2025, a `Hasher` is not freed.** Those have no `FinalizationRegistry`, so each `Hasher` keeps about 100 bytes until the Worker restarts. `shx()` is not affected.
+- **Only `speckhashx` itself can be imported.** A path inside the package, such as `speckhashx/wasm.js`, no longer resolves.
+
 ## 1.3.1
 
 3 December 2026. **The hash and its text are unchanged.** This release is about speed.

@@ -23,7 +23,7 @@ s.update(b"ab").update(b"c");
 assert_eq!(s.finalize(), h);
 ```
 
-[JavaScript](https://www.npmjs.com/package/speckhashx) (`npm i speckhashx`; works in Node, Bun and browsers):
+[JavaScript](https://www.npmjs.com/package/speckhashx) (`npm i speckhashx`; works in Node, Bun, browsers and Cloudflare Workers):
 
 ```js
 import { shx, Hasher } from 'speckhashx'
